@@ -1,0 +1,1421 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#2563eb" />
+  <title>Calendario con Adjuntos</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class' };
+  </script>
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dexie@4.0.8/dist/dexie.min.js"></script>
+
+  <style>
+    :root { color-scheme: light; }
+    html.dark { color-scheme: dark; }
+    html, body { overflow-x: hidden; }
+
+    .calendar-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      grid-auto-rows: minmax(56px, auto);
+    }
+    @media (min-width: 768px) {
+      .calendar-grid { grid-auto-rows: minmax(72px, auto); }
+    }
+    .calendar-cell { overflow: hidden; }
+    .calendar-cell.is-today { outline: 2px solid #3b82f6; outline-offset: -2px; }
+    .calendar-cell.is-other-month { background-color: #f9fafb; color: #9ca3af; }
+    html.dark .calendar-cell.is-other-month { background-color: rgba(17,24,39,0.4); color: #6b7280; }
+    .calendar-cell.is-selected { background-color: #eff6ff; }
+    html.dark .calendar-cell.is-selected { background-color: rgba(30,58,138,0.3); }
+
+    .entry-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .search-highlight { background-color: #fef08a; font-weight: 600; padding: 0 1px; border-radius: 2px; }
+    html.dark .search-highlight { background-color: #854d0e; color: #fef3c7; }
+    .line-clamp-2 {
+      display: -webkit-box; -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical; overflow: hidden;
+    }
+
+    .attachment-thumb {
+      width: 64px; height: 64px; object-fit: cover;
+      border-radius: 6px; border: 1px solid #e5e7eb;
+      cursor: pointer; transition: opacity .15s, transform .15s;
+      display: block;
+    }
+    html.dark .attachment-thumb { border-color: #4b5563; }
+    .attachment-thumb:hover { opacity: .85; transform: scale(1.04); }
+
+    main.is-searching { grid-template-columns: 1fr !important; }
+    main.is-searching aside { position: static !important; }
+
+    /* Mobile: bottom sheet para panel del día */
+    @media (max-width: 767px) {
+      #sidebar {
+        position: fixed;
+        left: 0; right: 0; bottom: 0;
+        max-height: 82vh;
+        overflow-y: auto;
+        border-radius: 20px 20px 0 0;
+        transform: translateY(105%);
+        transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+        z-index: 40;
+        box-shadow: 0 -8px 30px rgba(0,0,0,0.2);
+        padding-bottom: max(16px, env(safe-area-inset-bottom));
+      }
+      #sidebar.open { transform: translateY(0); }
+      body.is-searching-mobile #sidebar {
+        position: static;
+        transform: none;
+        max-height: none;
+        border-radius: 0;
+        box-shadow: none;
+      }
+    }
+
+    /* Image viewer */
+    #media-image {
+      cursor: grab; user-select: none; transform-origin: center center;
+      transition: transform .08s ease-out; will-change: transform;
+      max-width: 100%; max-height: 100%; touch-action: none;
+    }
+    #media-video { max-width: 100%; max-height: 100%; background: black; }
+    #media-container { cursor: zoom-in; }
+    #media-container.is-video { cursor: default; }
+
+    audio { min-height: 36px; width: 100%; }
+
+    /* Botones táctiles más cómodos en móvil */
+    @media (max-width: 767px) {
+      .btn-touch { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    }
+  </style>
+</head>
+
+<body class="bg-gray-100 dark:bg-gray-900 text-gray-800 dark:text-gray-100 min-h-screen">
+
+  <!-- HEADER -->
+  <header class="bg-white dark:bg-gray-800 shadow sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-3 py-2 md:px-4 md:py-3 flex flex-wrap items-center gap-2 md:gap-3">
+
+      <!-- Título + theme -->
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <h1 class="text-base md:text-xl font-bold text-blue-600 dark:text-blue-400">
+          📅<span class="hidden sm:inline"> Mi Calendario</span>
+        </h1>
+        <button id="theme-toggle" title="Cambiar tema"
+                class="btn-touch w-9 h-9 md:w-8 md:h-8 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-base">🌓</button>
+        <span id="storage-status" class="hidden md:inline-flex text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">DB: …</span>
+      </div>
+
+      <!-- Nav -->
+      <div class="flex items-center gap-1 ml-auto md:ml-0 md:order-3">
+        <button id="btn-prev" class="btn-touch w-9 h-9 md:w-8 md:h-8 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600">←</button>
+        <span id="current-period-label" class="text-xs md:text-sm font-semibold min-w-[100px] md:min-w-[140px] text-center"></span>
+        <button id="btn-next" class="btn-touch w-9 h-9 md:w-8 md:h-8 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600">→</button>
+        <button id="btn-today" class="btn-touch h-9 md:h-8 px-3 text-xs md:text-sm bg-blue-600 hover:bg-blue-700 text-white rounded-lg">Hoy</button>
+      </div>
+
+      <!-- Search -->
+      <div class="relative order-last w-full md:order-2 md:flex-1 md:max-w-md md:w-auto">
+        <input id="search-input" type="text" placeholder="Buscar en títulos, notas y archivos…"
+               class="w-full pl-9 pr-9 py-2.5 md:py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-400 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-base md:text-sm"
+               autocomplete="off" />
+        <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
+             fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M21 21l-4.35-4.35M17 10a7 7 0 11-14 0 7 7 0 0114 0z"/>
+        </svg>
+        <button id="clear-search"
+                class="hidden absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xl leading-none"
+                title="Limpiar">×</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN -->
+  <main class="max-w-7xl mx-auto px-2 py-2 md:px-4 md:py-4 grid grid-cols-1 md:grid-cols-[1fr_360px] gap-3 md:gap-4">
+
+    <!-- CALENDARIO -->
+    <section id="calendar-section" class="bg-white dark:bg-gray-800 rounded-xl shadow p-2 md:p-4">
+      <div class="calendar-grid mb-1 md:mb-2">
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Dom</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Lun</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Mar</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Mié</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Jue</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Vie</div>
+        <div class="text-center text-[10px] md:text-xs font-semibold text-gray-500 dark:text-gray-400 py-1">Sáb</div>
+      </div>
+      <div id="calendar-grid" class="calendar-grid gap-0.5 md:gap-1"></div>
+    </section>
+
+    <!-- SIDEBAR (panel día + search) -->
+    <aside id="sidebar" class="bg-white dark:bg-gray-800 rounded-xl shadow p-3 md:p-4 h-fit md:sticky md:top-24">
+      <!-- Handle visual del bottom sheet (solo móvil) -->
+      <div class="md:hidden w-12 h-1 bg-gray-300 dark:bg-gray-600 rounded-full mx-auto mb-3"></div>
+
+      <div id="day-panel">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h2 id="day-panel-title" class="font-bold text-gray-700 dark:text-gray-200 text-sm md:text-base">Seleccioná un día</h2>
+          <div class="flex gap-1">
+            <button id="btn-add-entry"
+                    class="text-sm bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                    disabled>+ Agregar</button>
+            <button id="btn-close-day-panel"
+                    class="md:hidden w-9 h-9 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-xl leading-none"
+                    title="Cerrar">×</button>
+          </div>
+        </div>
+        <div id="day-entries" class="space-y-2 text-sm text-gray-500 dark:text-gray-400"></div>
+      </div>
+
+      <div id="search-panel" class="hidden">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-bold text-gray-700 dark:text-gray-200">🔍 Resultados</h2>
+          <button id="btn-close-search" class="w-9 h-9 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 text-xl">×</button>
+        </div>
+        <p id="search-count" class="text-xs text-gray-500 dark:text-gray-400 mb-2"></p>
+        <div id="search-results" class="space-y-2 text-sm max-h-[70vh] overflow-y-auto"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Backdrop del bottom sheet (solo móvil) -->
+  <div id="sidebar-backdrop" class="hidden fixed inset-0 bg-black/40 z-30 md:hidden"></div>
+
+  <!-- MODAL ENTRADA -->
+  <div id="modal-entry" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end md:items-center justify-center p-0 md:p-4">
+    <div class="bg-white dark:bg-gray-800 rounded-t-2xl md:rounded-xl shadow-xl w-full md:max-w-lg max-h-[95vh] md:max-h-[90vh] overflow-y-auto flex flex-col">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700 sticky top-0 bg-white dark:bg-gray-800 z-10">
+        <h3 id="modal-entry-title" class="font-bold text-gray-800 dark:text-gray-100">Nueva entrada</h3>
+        <button class="btn-close-modal w-9 h-9 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 text-2xl leading-none">×</button>
+      </div>
+
+      <form id="form-entry" class="p-4 space-y-3 overflow-y-auto">
+        <input type="hidden" id="entry-id" />
+        <input type="hidden" id="entry-date" />
+
+        <div>
+          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">Título</label>
+          <input id="entry-title" type="text" required
+                 class="w-full mt-1 px-3 py-2.5 md:py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg text-base md:text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                 placeholder="Ej: Turno con el Doctor" />
+        </div>
+
+        <div>
+          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">Notas</label>
+          <textarea id="entry-notes" rows="4"
+                    class="w-full mt-1 px-3 py-2.5 md:py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-lg text-base md:text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    placeholder="Detalles, dirección, teléfono…"></textarea>
+        </div>
+
+        <div>
+          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">Adjuntos</label>
+          <input id="entry-files" type="file" multiple class="hidden" />
+          <button type="button" id="btn-add-files"
+                  class="mt-1 w-full flex items-center justify-center gap-2 px-3 py-3 md:py-2 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 active:bg-gray-100">
+            📎 Añadir archivos <span class="text-xs text-gray-400">(podés elegir varios)</span>
+          </button>
+          <div id="attachments-preview" class="mt-2 space-y-1 text-xs"></div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn-close-modal px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg">Cancelar</button>
+          <button type="submit" class="px-4 py-2 text-sm bg-blue-600 hover:bg-blue-700 text-white rounded-lg">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL MEDIA VIEWER (imagen + video) -->
+  <div id="modal-media" class="hidden fixed inset-0 bg-black/95 z-[60] flex flex-col">
+    <div class="flex items-center justify-between gap-2 px-2 py-2 md:px-3 text-white border-b border-white/10 flex-wrap shrink-0">
+      <span id="media-name" class="text-sm truncate flex-1 min-w-0 px-1"></span>
+      <div class="flex items-center gap-1 shrink-0">
+        <button id="media-download" title="Descargar"
+                class="w-9 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-lg leading-none">📥</button>
+        <button id="media-share" title="Compartir"
+                class="w-9 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-lg leading-none">🔗</button>
+        <button id="media-zoom-out" title="Alejar"
+                class="image-only w-9 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-xl leading-none">−</button>
+        <button id="media-zoom-reset" title="Restablecer"
+                class="image-only px-3 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-xs">Reset</button>
+        <button id="media-zoom-in" title="Acercar"
+                class="image-only w-9 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-xl leading-none">+</button>
+        <button id="media-close" title="Cerrar"
+                class="w-9 h-9 bg-white/10 hover:bg-white/20 rounded-lg text-2xl leading-none ml-1">×</button>
+      </div>
+    </div>
+    <div id="media-container" class="flex-1 overflow-hidden flex items-center justify-center p-2 md:p-4">
+      <img id="media-image" alt="Previsualización" draggable="false" class="hidden" />
+      <video id="media-video" controls playsinline class="hidden"></video>
+    </div>
+  </div>
+
+  <div id="toast-container" class="fixed bottom-4 right-4 space-y-2 z-[70] max-w-[calc(100vw-2rem)]"></div>
+
+<script>
+/* =========================================================================
+ * VARIABLES GLOBALES
+ * ========================================================================= */
+
+const db = new Dexie('calendar_db');
+db.version(1).stores({
+  entries:     'id, date, createdAt',
+  attachments: 'id, entryId, createdAt'
+});
+
+let currentViewDate = new Date();
+let selectedDate = null;
+let editingEntry = null;
+
+let pendingAttachments = [];
+let deletedAttachmentIds = [];
+
+let currentSearchQuery = '';
+let searchResultsCache = [];
+let searchDebounceTimer;
+
+let activeObjectURLs = [];
+
+let lastTapTime = 0;
+let lastTapDate = null;
+
+/** Tema: 'auto' | 'light' | 'dark' */
+let themeMode = 'auto';
+
+/** Visor unificado de imágenes y videos */
+let mediaViewer = {
+  attachmentId: null,
+  type: null,        // 'image' | 'video'
+  url: null,
+  scale: 1, x: 0, y: 0,
+  dragging: false, startX: 0, startY: 0
+};
+
+const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+const MONTHS_SHORT = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+const DAYS = ['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'];
+
+
+/* =========================================================================
+ * TEMA (light / dark / auto)
+ * ========================================================================= */
+
+function getEffectiveTheme() {
+  if (themeMode === 'dark') return 'dark';
+  if (themeMode === 'light') return 'light';
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function applyTheme() {
+  const effective = getEffectiveTheme();
+  document.documentElement.classList.toggle('dark', effective === 'dark');
+
+  const btn = document.getElementById('theme-toggle');
+  const icon = themeMode === 'auto' ? '🌓' : (themeMode === 'dark' ? '🌙' : '☀️');
+  const label = themeMode === 'auto' ? 'Auto' : (themeMode === 'dark' ? 'Oscuro' : 'Claro');
+  if (btn) {
+    btn.textContent = icon;
+    btn.title = `Tema: ${label} (clic para cambiar)`;
+  }
+
+  // Actualiza meta theme-color para la barra del navegador en móvil
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', effective === 'dark' ? '#1f2937' : '#2563eb');
+}
+
+function cycleTheme() {
+  themeMode = themeMode === 'auto' ? 'light' : themeMode === 'light' ? 'dark' : 'auto';
+  try { localStorage.setItem('calendar_theme', themeMode); } catch (_) {}
+  applyTheme();
+  showToast(`Tema: ${themeMode === 'auto' ? 'Auto' : (themeMode === 'dark' ? 'Oscuro' : 'Claro')}`, 'info', 1500);
+}
+
+function initTheme() {
+  try {
+    const saved = localStorage.getItem('calendar_theme');
+    if (saved === 'auto' || saved === 'light' || saved === 'dark') themeMode = saved;
+  } catch (_) {}
+
+  applyTheme();
+
+  // Escuchar cambios del sistema (solo en modo auto)
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const handler = () => { if (themeMode === 'auto') applyTheme(); };
+  if (mq.addEventListener) mq.addEventListener('change', handler);
+  else if (mq.addListener) mq.addListener(handler);
+}
+
+
+/* =========================================================================
+ * LAYOUT MÓVIL: bottom sheet del panel día
+ * ========================================================================= */
+
+function isMobile() {
+  return window.innerWidth < 768;
+}
+
+function openDaySheet() {
+  if (!isMobile()) return;
+  $('#sidebar').addClass('open');
+  $('#sidebar-backdrop').removeClass('hidden');
+}
+
+function closeDaySheet() {
+  $('#sidebar').removeClass('open');
+  $('#sidebar-backdrop').addClass('hidden');
+}
+
+function syncSearchMobileClass() {
+  const searching = !!currentSearchQuery;
+  $('body').toggleClass('is-searching-mobile', searching && isMobile());
+}
+
+
+/* =========================================================================
+ * DB
+ * ========================================================================= */
+
+async function initDB() {
+  try {
+    await db.open();
+    await db.entries.where('date').equals('__probe__').toArray();
+    return db;
+  } catch (err) {
+    console.warn('Apertura normal falló, intentando migración:', err);
+    try { db.close(); } catch (_) {}
+    await migrateLegacyDB();
+    await db.open();
+    return db;
+  }
+}
+
+function readLegacyStore(storeName) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('calendar_db', 1);
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('DB legacy bloqueada'));
+    req.onsuccess = () => {
+      const legacyDb = req.result;
+      if (!legacyDb.objectStoreNames.contains(storeName)) {
+        legacyDb.close();
+        resolve([]);
+        return;
+      }
+      try {
+        const tx = legacyDb.transaction(storeName, 'readonly');
+        const getAll = tx.objectStore(storeName).getAll();
+        getAll.onsuccess = () => { legacyDb.close(); resolve(getAll.result); };
+        getAll.onerror = () => { legacyDb.close(); reject(getAll.error); };
+      } catch (e) {
+        legacyDb.close();
+        reject(e);
+      }
+    };
+  });
+}
+
+async function migrateLegacyDB() {
+  let entries = [], attachments = [];
+  try { entries = await readLegacyStore('entries'); } catch (e) { console.warn(e); }
+  try { attachments = await readLegacyStore('attachments'); } catch (e) { console.warn(e); }
+
+  try { db.close(); } catch (_) {}
+  await Dexie.delete('calendar_db');
+  await db.open();
+
+  if (entries.length)     await db.entries.bulkPut(entries);
+  if (attachments.length) await db.attachments.bulkPut(attachments);
+}
+
+async function getEntriesByDate(dateStr) {
+  return db.entries.where('date').equals(dateStr).toArray();
+}
+async function getEntriesForDateRange(startKey, endKey) {
+  return db.entries.where('date').between(startKey, endKey, true, true).toArray();
+}
+async function getEntryById(id) { return db.entries.get(id); }
+async function getAllEntries()  { return db.entries.toArray(); }
+
+async function saveEntry(entry) {
+  const now = Date.now();
+  const record = { ...entry, createdAt: entry.createdAt || now, updatedAt: now };
+  await db.entries.put(record);
+  return record;
+}
+
+async function deleteEntry(id) {
+  await db.transaction('rw', db.entries, db.attachments, async () => {
+    await db.attachments.where('entryId').equals(id).delete();
+    await db.entries.delete(id);
+  });
+}
+
+async function saveAttachment(attachment) {
+  const { _isNew, ...clean } = attachment;
+  if (!clean.entryId) throw new Error('saveAttachment: entryId requerido');
+  await db.attachments.put(clean);
+  return clean;
+}
+async function getAttachmentsByEntryId(entryId) {
+  return db.attachments.where('entryId').equals(entryId).toArray();
+}
+async function deleteAttachment(attachmentId) { return db.attachments.delete(attachmentId); }
+async function getAttachmentById(attachmentId) { return db.attachments.get(attachmentId); }
+
+
+/* =========================================================================
+ * CALENDARIO
+ * ========================================================================= */
+
+async function renderMonthView(date = new Date()) {
+  currentViewDate = new Date(date.getFullYear(), date.getMonth(), 1);
+  const year = currentViewDate.getFullYear();
+  const month = currentViewDate.getMonth();
+
+  $('#current-period-label').text(`${MONTHS[month]} ${year}`);
+
+  const firstDay = new Date(year, month, 1);
+  const startWeekday = firstDay.getDay();
+  const startDate = new Date(year, month, 1 - startWeekday);
+  const endDate = new Date(startDate);
+  endDate.setDate(startDate.getDate() + 41);
+
+  const entriesInRange = await getEntriesForDateRange(toDateKey(startDate), toDateKey(endDate));
+  const byDate = {};
+  entriesInRange.forEach(e => {
+    (byDate[e.date] = byDate[e.date] || []).push(e);
+  });
+
+  const grid = $('#calendar-grid').empty();
+  const todayKey = toDateKey(new Date());
+
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(startDate);
+    d.setDate(startDate.getDate() + i);
+    const dateKey = toDateKey(d);
+    const isOther = d.getMonth() !== month;
+    const isToday = dateKey === todayKey;
+    const isSel = dateKey === selectedDate;
+    const dayEntries = byDate[dateKey] || [];
+
+    const classes = [
+      'calendar-cell','border','border-gray-200','dark:border-gray-700',
+      'rounded-md','p-1','md:p-1.5','cursor-pointer',
+      'bg-white','dark:bg-gray-800',
+      'hover:bg-gray-50','dark:hover:bg-gray-700',
+      'flex','flex-col','relative','select-none'
+    ];
+    if (isOther) classes.push('is-other-month');
+    if (isToday) classes.push('is-today');
+    if (isSel) classes.push('is-selected');
+
+    // Mobile: hasta 3 dots
+    let dotsHtml = '';
+    if (dayEntries.length > 0) {
+      const dots = dayEntries.slice(0, 3).map(() =>
+        '<span class="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400"></span>'
+      ).join('');
+      const extra = dayEntries.length > 3
+        ? `<span class="text-[9px] leading-none text-gray-500 dark:text-gray-400 ml-0.5">+${dayEntries.length - 3}</span>`
+        : '';
+      dotsHtml = `<div class="flex items-center justify-center gap-0.5 mt-auto pt-0.5">${dots}${extra}</div>`;
+    }
+
+    // Desktop: badges con títulos
+    const shown = dayEntries.slice(0, 2);
+    const extra = dayEntries.length - shown.length;
+    let badges = shown.map(e =>
+      `<div class="entry-badge text-xs bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-200 rounded px-1 mt-0.5">${escapeHTML(e.title)}</div>`
+    ).join('');
+    if (extra > 0) badges += `<div class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">+${extra} más</div>`;
+    const badgesHtml = badges ? `<div class="hidden md:block mt-0.5 space-y-0.5 overflow-hidden">${badges}</div>` : '';
+
+    const numColor = isOther
+      ? 'text-gray-400 dark:text-gray-600'
+      : (isToday ? 'text-blue-600 dark:text-blue-400' : 'text-gray-800 dark:text-gray-100');
+
+    grid.append(`
+      <div class="${classes.join(' ')}" data-date="${dateKey}" title="${formatDate(dateKey)}">
+        <div class="font-bold text-base md:text-lg leading-none text-center md:text-left ${numColor}">${d.getDate()}</div>
+        ${dotsHtml}
+        ${badgesHtml}
+      </div>
+    `);
+  }
+}
+
+function selectDay(dateStr) {
+  selectedDate = dateStr;
+  renderMonthView(currentViewDate);
+  renderDayPanel(dateStr);
+  $('#btn-add-entry').prop('disabled', false);
+  $('#search-panel').addClass('hidden');
+  $('#day-panel').removeClass('hidden');
+}
+
+function navigateMonth(delta) {
+  currentViewDate = new Date(currentViewDate.getFullYear(), currentViewDate.getMonth() + delta, 1);
+  renderMonthView(currentViewDate);
+}
+
+function goToToday() {
+  const today = new Date();
+  currentViewDate = today;
+  selectDay(toDateKey(today));
+}
+
+
+/* =========================================================================
+ * PANEL DEL DÍA
+ * ========================================================================= */
+
+function revokeObjectURLs() {
+  activeObjectURLs.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
+  activeObjectURLs = [];
+}
+
+async function renderDayPanel(dateStr) {
+  revokeObjectURLs();
+
+  const d = fromDateKey(dateStr);
+  $('#day-panel-title').text(`${DAYS[d.getDay()]} ${d.getDate()} de ${MONTHS[d.getMonth()]}`);
+
+  const entries = await getEntriesByDate(dateStr);
+  entries.sort((a, b) => b.createdAt - a.createdAt);
+
+  const container = $('#day-entries').empty();
+  if (entries.length === 0) {
+    container.html('<p class="italic text-gray-500 dark:text-gray-400">Sin entradas este día. ¡Agregá una o hacé doble clic en el día!</p>');
+    return;
+  }
+  for (const entry of entries) {
+    const atts = await getAttachmentsByEntryId(entry.id);
+    container.append(renderEntryCard(entry, atts));
+  }
+}
+
+function renderEntryCard(entry, attachments = []) {
+  const images = attachments.filter(a => (a.type || '').startsWith('image/'));
+  const videos = attachments.filter(a => (a.type || '').startsWith('video/'));
+  const audios = attachments.filter(a => (a.type || '').startsWith('audio/'));
+  const others = attachments.filter(a => {
+    const t = a.type || '';
+    return !t.startsWith('image/') && !t.startsWith('video/') && !t.startsWith('audio/');
+  });
+
+  // Imágenes
+  const thumbsHtml = images.map(att => {
+    const url = URL.createObjectURL(att.blob);
+    activeObjectURLs.push(url);
+    return `<img src="${url}" alt="${escapeHTML(att.name)}"
+                 class="attachment-thumb"
+                 data-attachment-id="${att.id}"
+                 data-media-type="image"
+                 title="${escapeHTML(att.name)} — clic para ampliar" />`;
+  }).join('');
+
+  // Videos (thumbnail con overlay ▶️)
+  const videosHtml = videos.map(att => {
+    const url = URL.createObjectURL(att.blob);
+    activeObjectURLs.push(url);
+    return `
+      <div class="relative inline-block" data-attachment-id="${att.id}" data-media-type="video" title="${escapeHTML(att.name)} — clic para reproducir">
+        <video src="${url}#t=0.1"
+               class="attachment-thumb"
+               preload="metadata"
+               muted
+               playsinline></video>
+        <div class="absolute inset-0 flex items-center justify-center bg-black/25 rounded-md">
+          <span class="text-white text-2xl drop-shadow-lg">▶️</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // Audios
+  const audiosHtml = audios.map(att => {
+    const url = URL.createObjectURL(att.blob);
+    activeObjectURLs.push(url);
+    return `
+      <div class="bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded p-2">
+        <div class="flex items-center gap-1 text-xs text-gray-700 dark:text-gray-200 mb-1">
+          <span>🎵</span>
+          <span class="flex-1 truncate" title="${escapeHTML(att.name)}">${escapeHTML(att.name)}</span>
+          <span class="text-gray-400 dark:text-gray-500 shrink-0">${formatFileSize(att.size)}</span>
+        </div>
+        <audio controls preload="metadata" src="${url}"></audio>
+        <div class="flex gap-1 mt-1.5 flex-wrap">
+          <button class="btn-open-attachment text-xs px-2 py-1 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded"
+                  data-attachment-id="${att.id}">↗️ Abrir</button>
+          <button class="btn-download-attachment text-xs px-2 py-1 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded"
+                  data-attachment-id="${att.id}">📥 Descargar</button>
+          <button class="btn-share-attachment text-xs px-2 py-1 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded"
+                  data-attachment-id="${att.id}">🔗 Compartir</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // Otros (PDF, ofimática, ZIP, texto)
+  const chipsHtml = others.map(att => `
+    <div class="inline-flex items-center gap-1 text-xs bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded px-1.5 py-0.5">
+      <button class="btn-open-attachment inline-flex items-center gap-1 hover:text-blue-600 dark:hover:text-blue-400"
+              data-attachment-id="${att.id}"
+              title="Abrir ${escapeHTML(att.name)}">
+        <span>${fileIcon(att.type)}</span>
+        <span class="truncate max-w-[100px] underline">${escapeHTML(att.name)}</span>
+      </button>
+      <button class="btn-download-attachment text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
+              data-attachment-id="${att.id}" title="Descargar">📥</button>
+      <button class="btn-share-attachment text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
+              data-attachment-id="${att.id}" title="Compartir">🔗</button>
+    </div>
+  `).join('');
+
+  return `
+    <div class="border border-gray-200 dark:border-gray-700 rounded-lg p-2 hover:bg-gray-50 dark:hover:bg-gray-700/50" data-entry-id="${entry.id}">
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex-1 min-w-0">
+          <div class="font-semibold text-gray-800 dark:text-gray-100 break-words">${escapeHTML(entry.title)}</div>
+          ${entry.notes ? `<div class="text-xs text-gray-600 dark:text-gray-300 mt-1 whitespace-pre-wrap break-words">${escapeHTML(entry.notes)}</div>` : ''}
+          ${thumbsHtml || videosHtml ? `<div class="flex flex-wrap gap-1.5 mt-2">${thumbsHtml}${videosHtml}</div>` : ''}
+          ${audiosHtml ? `<div class="space-y-1.5 mt-2">${audiosHtml}</div>` : ''}
+          ${chipsHtml ? `<div class="flex flex-wrap gap-1 mt-1.5">${chipsHtml}</div>` : ''}
+        </div>
+        <div class="flex gap-1 shrink-0">
+          <button class="btn-edit-entry w-8 h-8 md:w-7 md:h-7 flex items-center justify-center text-xs bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded"
+                  data-entry-id="${entry.id}" title="Editar">✏️</button>
+          <button class="btn-delete-entry w-8 h-8 md:w-7 md:h-7 flex items-center justify-center text-xs bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-600 dark:text-red-300 rounded"
+                  data-entry-id="${entry.id}" title="Eliminar">🗑️</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+
+/* =========================================================================
+ * VISOR DE MEDIA (imagen + video)
+ * ========================================================================= */
+
+async function openMediaViewer(attachmentId) {
+  const att = await getAttachmentById(attachmentId);
+  if (!att || !att.blob) { showToast('Archivo no encontrado', 'error'); return; }
+
+  const isImage = (att.type || '').startsWith('image/');
+  const isVideo = (att.type || '').startsWith('video/');
+  if (!isImage && !isVideo) { showToast('Tipo no soportado en el visor', 'error'); return; }
+
+  // Limpieza previa
+  if (mediaViewer.url) { try { URL.revokeObjectURL(mediaViewer.url); } catch (_) {} }
+  const videoEl = document.getElementById('media-video');
+  if (videoEl && !videoEl.paused) { videoEl.pause(); }
+
+  const url = URL.createObjectURL(att.blob);
+  mediaViewer = {
+    attachmentId,
+    type: isVideo ? 'video' : 'image',
+    url,
+    scale: 1, x: 0, y: 0,
+    dragging: false, startX: 0, startY: 0
+  };
+
+  $('#media-name').text(att.name);
+  const $container = $('#media-container');
+  const $img = $('#media-image');
+  const $vid = $('#media-video');
+
+  if (isImage) {
+    $container.removeClass('is-video');
+    $vid.addClass('hidden').removeAttr('src');
+    $img.removeClass('hidden').attr('src', url);
+    $('.image-only').removeClass('hidden');
+    applyImageTransform();
+  } else {
+    $container.addClass('is-video');
+    $img.addClass('hidden').removeAttr('src');
+    $vid.removeClass('hidden').attr('src', url);
+    $('.image-only').addClass('hidden');
+    // Autoplay best-effort
+    setTimeout(() => { try { videoEl.play().catch(() => {}); } catch (_) {} }, 50);
+  }
+
+  $('#modal-media').removeClass('hidden');
+}
+
+function applyImageTransform() {
+  const { scale, x, y } = mediaViewer;
+  $('#media-image').css('transform', `translate(${x}px, ${y}px) scale(${scale})`);
+}
+
+function closeMediaViewer() {
+  const videoEl = document.getElementById('media-video');
+  if (videoEl) {
+    try { videoEl.pause(); } catch (_) {}
+    videoEl.removeAttribute('src');
+    try { videoEl.load(); } catch (_) {}
+  }
+  if (mediaViewer.url) { try { URL.revokeObjectURL(mediaViewer.url); } catch (_) {} }
+
+  mediaViewer = {
+    attachmentId: null, type: null, url: null,
+    scale: 1, x: 0, y: 0,
+    dragging: false, startX: 0, startY: 0
+  };
+
+  $('#modal-media').addClass('hidden');
+  $('#media-image').removeAttr('src').css('transform', '');
+  $('#media-video').addClass('hidden');
+  $('#media-image').addClass('hidden');
+}
+
+function mediaZoomIn()  { mediaViewer.scale = Math.min(mediaViewer.scale * 1.25, 8); applyImageTransform(); }
+function mediaZoomOut() {
+  mediaViewer.scale = Math.max(mediaViewer.scale / 1.25, 0.25);
+  if (mediaViewer.scale <= 1) { mediaViewer.x = 0; mediaViewer.y = 0; }
+  applyImageTransform();
+}
+function mediaZoomReset() {
+  mediaViewer.scale = 1;
+  mediaViewer.x = 0;
+  mediaViewer.y = 0;
+  applyImageTransform();
+}
+
+
+/* =========================================================================
+ * MODAL ENTRADA
+ * ========================================================================= */
+
+async function openEntryModal(dateStr, entryId = null) {
+  if (dateStr) selectedDate = dateStr;
+  editingEntry = null;
+  pendingAttachments = [];
+  deletedAttachmentIds = [];
+  $('#form-entry')[0].reset();
+  $('#entry-id').val('');
+  $('#entry-date').val(dateStr || selectedDate || toDateKey(new Date()));
+  $('#attachments-preview').empty();
+
+  if (entryId) {
+    const entry = await getEntryById(entryId);
+    if (!entry) { showToast('Entrada no encontrada', 'error'); return; }
+    editingEntry = entry;
+    $('#entry-id').val(entry.id);
+    $('#entry-date').val(entry.date);
+    $('#entry-title').val(entry.title);
+    $('#entry-notes').val(entry.notes || '');
+    $('#modal-entry-title').text('Editar entrada');
+
+    const existing = await getAttachmentsByEntryId(entryId);
+    existing.forEach(a => pendingAttachments.push({ ...a, _isNew: false }));
+  } else {
+    $('#modal-entry-title').text('Nueva entrada');
+  }
+
+  renderPendingAttachments();
+  $('#modal-entry').removeClass('hidden');
+  setTimeout(() => $('#entry-title').trigger('focus'), 100);
+}
+
+function closeEntryModal() {
+  $('#modal-entry').addClass('hidden');
+  $('#form-entry')[0].reset();
+  $('#attachments-preview').empty();
+  pendingAttachments = [];
+  deletedAttachmentIds = [];
+  editingEntry = null;
+}
+
+async function handleFormSubmit(ev) {
+  ev.preventDefault();
+  const id = $('#entry-id').val().trim();
+  const date = $('#entry-date').val();
+  const title = $('#entry-title').val().trim();
+  const notes = $('#entry-notes').val().trim();
+
+  if (!title) { showToast('El título es obligatorio', 'error'); return; }
+
+  const now = Date.now();
+  let entry;
+  if (id) {
+    const existing = await getEntryById(id);
+    if (!existing) { showToast('Entrada original no encontrada', 'error'); return; }
+    entry = { ...existing, title, notes, updatedAt: now };
+  } else {
+    entry = { id: uuid(), date, title, notes, createdAt: now, updatedAt: now };
+  }
+
+  await saveEntry(entry);
+
+  for (const attId of deletedAttachmentIds) await deleteAttachment(attId);
+  const nuevos = pendingAttachments.filter(a => a._isNew);
+  for (const att of nuevos) await saveAttachment({ ...att, entryId: entry.id });
+
+  const wasEdit = !!id;
+  closeEntryModal();
+  showToast(wasEdit ? 'Entrada actualizada' : 'Entrada creada', 'success');
+  await refreshAll();
+}
+
+
+/* =========================================================================
+ * ADJUNTOS
+ * ========================================================================= */
+
+async function handleFileSelect(files) {
+  for (const file of files) {
+    const att = await fileToAttachment(file);
+    att._isNew = true;
+    pendingAttachments.push(att);
+  }
+  renderPendingAttachments();
+}
+
+async function fileToAttachment(file) {
+  return {
+    id: uuid(),
+    entryId: null,
+    name: file.name,
+    type: file.type || 'application/octet-stream',
+    size: file.size,
+    blob: file,
+    createdAt: Date.now()
+  };
+}
+
+function renderPendingAttachments() {
+  const container = $('#attachments-preview').empty();
+  if (pendingAttachments.length === 0) return;
+
+  pendingAttachments.forEach((att, idx) => {
+    container.append(`
+      <div class="flex items-center gap-2 text-xs bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded px-2 py-1.5 text-gray-800 dark:text-gray-200">
+        <span>${fileIcon(att.type)}</span>
+        <span class="flex-1 truncate" title="${escapeHTML(att.name)}">${escapeHTML(att.name)}</span>
+        <span class="text-gray-400 dark:text-gray-500 shrink-0">${formatFileSize(att.size)}</span>
+        <button type="button" class="btn-remove-attachment w-7 h-7 flex items-center justify-center text-red-500 hover:text-red-700 dark:hover:text-red-400 rounded"
+                data-idx="${idx}" title="Quitar">×</button>
+      </div>
+    `);
+  });
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadAttachment(attachmentId) {
+  const att = await getAttachmentById(attachmentId);
+  if (!att) { showToast('Adjunto no encontrado', 'error'); return; }
+  downloadBlob(att.blob, att.name);
+}
+
+function isViewableInBrowser(type) {
+  if (!type) return false;
+  const t = type.toLowerCase();
+  return t === 'application/pdf' || t === 'application/json'
+    || t.startsWith('text/') || t.startsWith('image/')
+    || t.startsWith('audio/') || t.startsWith('video/');
+}
+
+async function openAttachmentInNewTab(attachmentId) {
+  const att = await getAttachmentById(attachmentId);
+  if (!att || !att.blob) { showToast('Adjunto no encontrado', 'error'); return; }
+
+  if (isViewableInBrowser(att.type)) {
+    const url = URL.createObjectURL(att.blob);
+    const win = window.open(url, '_blank');
+    if (!win) {
+      showToast('Habilitá ventanas emergentes para abrir archivos', 'error');
+      URL.revokeObjectURL(url);
+      return;
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  } else {
+    showToast(`Descargando "${att.name}"…`, 'info');
+    downloadBlob(att.blob, att.name);
+  }
+}
+
+async function shareAttachment(attachmentId) {
+  const att = await getAttachmentById(attachmentId);
+  if (!att) { showToast('Adjunto no encontrado', 'error'); return; }
+
+  const file = new File([att.blob], att.name, { type: att.type });
+
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: att.name, text: `Compartiendo: ${att.name}` });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      console.warn('Share falló:', err);
+    }
+  }
+  showToast('Compartir no disponible. Descargando archivo…', 'info');
+  downloadBlob(att.blob, att.name);
+}
+
+
+/* =========================================================================
+ * BÚSQUEDA
+ * ========================================================================= */
+
+function debounceSearch(query) {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(async () => {
+    currentSearchQuery = (query || '').trim();
+    if (!currentSearchQuery) { clearSearch(); return; }
+
+    $('#clear-search').removeClass('hidden');
+    $('#calendar-section').addClass('hidden');
+    $('main').addClass('is-searching');
+    $('#day-panel').addClass('hidden');
+    $('#search-panel').removeClass('hidden');
+    syncSearchMobileClass();
+    closeDaySheet();
+
+    const results = await executeSearch(currentSearchQuery);
+    searchResultsCache = results;
+    renderSearchResults(results);
+  }, 250);
+}
+
+async function executeSearch(query) {
+  const q = query.toLowerCase();
+  const all = await getAllEntries();
+
+  const matchedAtts = await db.attachments
+    .filter(a => (a.name || '').toLowerCase().includes(q))
+    .toArray();
+
+  const attsByEntry = {};
+  matchedAtts.forEach(a => { (attsByEntry[a.entryId] = attsByEntry[a.entryId] || []).push(a); });
+
+  const results = [];
+  for (const entry of all) {
+    const inTitle = (entry.title || '').toLowerCase().includes(q);
+    const inNotes = (entry.notes || '').toLowerCase().includes(q);
+    const entryAtts = attsByEntry[entry.id] || [];
+    if (!inTitle && !inNotes && entryAtts.length === 0) continue;
+    results.push({ entry, inTitle, inNotes, matchedAttachments: entryAtts });
+  }
+
+  results.sort((a, b) => b.entry.date.localeCompare(a.entry.date));
+  return results;
+}
+
+function renderSearchResults(results) {
+  const container = $('#search-results').empty();
+  $('#search-count').text(`${results.length} resultado(s) para "${currentSearchQuery}"`);
+
+  if (results.length === 0) {
+    container.html('<p class="italic text-gray-500 dark:text-gray-400">No hay coincidencias en títulos, notas ni archivos.</p>');
+    return;
+  }
+
+  results.forEach(({ entry, inTitle, inNotes, matchedAttachments }) => {
+    const titleHtml = inTitle ? highlightMatches(entry.title, currentSearchQuery) : escapeHTML(entry.title);
+
+    let notesHtml = '';
+    if (entry.notes) {
+      const notesContent = inNotes ? highlightMatches(entry.notes, currentSearchQuery) : escapeHTML(entry.notes);
+      notesHtml = `<div class="text-xs ${inNotes ? 'text-gray-700 dark:text-gray-200' : 'text-gray-500 dark:text-gray-400'} mt-1 line-clamp-2">${notesContent}</div>`;
+    }
+
+    let attsHtml = '';
+    if (matchedAttachments.length > 0) {
+      attsHtml = `<div class="flex flex-wrap gap-1 mt-1.5">${matchedAttachments.map(a => `
+        <span class="search-matched-attachment inline-flex items-center gap-1 text-xs bg-amber-50 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 rounded px-1.5 py-0.5 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-900/50"
+              data-attachment-id="${a.id}"
+              title="Abrir ${escapeHTML(a.name)}">
+          <span>${fileIcon(a.type)}</span>
+          <span class="truncate max-w-[140px]">${highlightMatches(a.name, currentSearchQuery)}</span>
+        </span>
+      `).join('')}</div>`;
+    }
+
+    const card = $(`
+      <div class="border border-gray-200 dark:border-gray-700 rounded-lg p-2 hover:bg-blue-50 dark:hover:bg-blue-900/20 cursor-pointer">
+        <div class="text-xs text-gray-500 dark:text-gray-400 mb-0.5">${formatDate(entry.date)}</div>
+        <div class="font-semibold text-gray-800 dark:text-gray-100 text-sm">${titleHtml}</div>
+        ${notesHtml}
+        ${attsHtml}
+      </div>
+    `);
+
+    card.on('click', () => {
+      clearSearch();
+      selectDay(entry.date);
+      if (isMobile()) openDaySheet();
+    });
+
+    card.find('.search-matched-attachment').on('click', function (e) {
+      e.stopPropagation();
+      openAttachmentInNewTab($(this).data('attachment-id'));
+    });
+
+    container.append(card);
+  });
+}
+
+function highlightMatches(text, query) {
+  if (!query) return escapeHTML(text);
+  const safeText = escapeHTML(text);
+  const safeQuery = escapeHTML(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${safeQuery})`, 'gi');
+  return safeText.replace(re, '<mark class="search-highlight">$1</mark>');
+}
+
+function clearSearch() {
+  currentSearchQuery = '';
+  searchResultsCache = [];
+  $('#search-input').val('');
+  $('#search-results').empty();
+  $('#search-panel').addClass('hidden');
+  $('#day-panel').removeClass('hidden');
+  $('#calendar-section').removeClass('hidden');
+  $('main').removeClass('is-searching');
+  $('#clear-search').addClass('hidden');
+  syncSearchMobileClass();
+}
+
+
+/* =========================================================================
+ * UTILIDADES
+ * ========================================================================= */
+
+function showToast(message, type = 'info', ms = 3000) {
+  const colors = {
+    info:    'bg-blue-500 dark:bg-blue-600',
+    success: 'bg-green-500 dark:bg-green-600',
+    error:   'bg-red-500 dark:bg-red-600'
+  };
+  const $t = $(`<div class="${colors[type]} text-white text-sm px-3 py-2 rounded shadow-lg">${escapeHTML(message)}</div>`);
+  $('#toast-container').append($t);
+  setTimeout(() => $t.fadeOut(200, () => $t.remove()), ms);
+}
+
+function escapeHTML(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function toDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+function fromDateKey(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+function formatDate(dateKey) {
+  const d = fromDateKey(dateKey);
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+}
+function formatFileSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function fileIcon(type) {
+  if (!type) return '📎';
+  if (type.startsWith('image/')) return '🖼️';
+  if (type.startsWith('audio/')) return '🎵';
+  if (type.startsWith('video/')) return '🎥';
+  if (type === 'application/pdf') return '📕';
+  if (type.includes('word') || type.includes('document')) return '📄';
+  if (type.includes('spreadsheet') || type.includes('excel')) return '📊';
+  if (type.includes('presentation') || type.includes('powerpoint')) return '📽️';
+  if (type.includes('zip') || type.includes('compressed')) return '🗜️';
+  if (type.startsWith('text/')) return '📝';
+  return '📎';
+}
+function uuid() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    try { return crypto.randomUUID(); } catch (_) {}
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+
+/* =========================================================================
+ * REFRESH GLOBAL
+ * ========================================================================= */
+
+async function refreshAll() {
+  await renderMonthView(currentViewDate);
+  if (selectedDate) await renderDayPanel(selectedDate);
+  if (currentSearchQuery) {
+    const results = await executeSearch(currentSearchQuery);
+    searchResultsCache = results;
+    renderSearchResults(results);
+  }
+}
+
+
+/* =========================================================================
+ * BINDINGS
+ * ========================================================================= */
+
+function bindEvents() {
+
+  // Tema
+  $('#theme-toggle').on('click', cycleTheme);
+
+  // Buscador
+  $('#search-input').on('input', function () { debounceSearch(this.value); });
+  $('#clear-search').on('click', clearSearch);
+  $('#btn-close-search').on('click', clearSearch);
+
+  // Navegación
+  $('#btn-prev').on('click', () => navigateMonth(-1));
+  $('#btn-next').on('click', () => navigateMonth(1));
+  $('#btn-today').on('click', goToToday);
+
+  // Celdas del calendario
+  $('#calendar-grid').on('click', '.calendar-cell', function () {
+    const date = $(this).data('date');
+    if (!date) return;
+    if (!$('#modal-entry').hasClass('hidden')) return;
+
+    const now = Date.now();
+    if (lastTapDate === date && (now - lastTapTime) < 400) {
+      lastTapTime = 0; lastTapDate = null;
+      openEntryModal(date);
+      return;
+    }
+    lastTapTime = now; lastTapDate = date;
+    selectDay(date);
+    if (isMobile()) openDaySheet();
+  });
+
+  $('#calendar-grid').on('dblclick', '.calendar-cell', function () {
+    const date = $(this).data('date');
+    if (!date) return;
+    if (!$('#modal-entry').hasClass('hidden')) return;
+    lastTapTime = 0; lastTapDate = null;
+    openEntryModal(date);
+  });
+
+  // Bottom sheet
+  $('#sidebar-backdrop').on('click', closeDaySheet);
+  $('#btn-close-day-panel').on('click', closeDaySheet);
+
+  // Agregar entrada
+  $('#btn-add-entry').on('click', () => {
+    if (selectedDate) openEntryModal(selectedDate);
+  });
+
+  // Modal entrada
+  $(document).on('click', '.btn-close-modal', closeEntryModal);
+  $('#modal-entry').on('click', function (e) {
+    if (e.target === this) closeEntryModal();
+  });
+  $('#form-entry').on('submit', handleFormSubmit);
+
+  // Botón + input de archivos
+  $('#btn-add-files').on('click', () => $('#entry-files').click());
+  $('#entry-files').on('change', function () {
+    if (this.files && this.files.length > 0) {
+      handleFileSelect(this.files);
+      this.value = '';
+    }
+  });
+
+  // Quitar adjunto del modal
+  $('#attachments-preview').on('click', '.btn-remove-attachment', function () {
+    const idx = parseInt($(this).data('idx'), 10);
+    const att = pendingAttachments[idx];
+    if (!att) return;
+    if (!att._isNew) deletedAttachmentIds.push(att.id);
+    pendingAttachments.splice(idx, 1);
+    renderPendingAttachments();
+  });
+
+  // Acciones sobre entradas
+  $('#day-entries').on('click', '.btn-edit-entry', function (e) {
+    e.stopPropagation();
+    openEntryModal(selectedDate, $(this).data('entry-id'));
+  });
+
+  $('#day-entries').on('click', '.btn-delete-entry', async function (e) {
+    e.stopPropagation();
+    const id = $(this).data('entry-id');
+    if (!confirm('¿Eliminar esta entrada y todos sus adjuntos?')) return;
+    await deleteEntry(id);
+    showToast('Entrada eliminada', 'success');
+    await refreshAll();
+  });
+
+  // Thumbnails (imagen y video) abren visor
+  $('#day-entries').on('click', '[data-media-type]', function (e) {
+    e.stopPropagation();
+    openMediaViewer($(this).data('attachment-id'));
+  });
+
+  // Chips y audios
+  $('#day-entries').on('click', '.btn-open-attachment', function (e) {
+    e.stopPropagation();
+    openAttachmentInNewTab($(this).data('attachment-id'));
+  });
+  $('#day-entries').on('click', '.btn-download-attachment', function (e) {
+    e.stopPropagation();
+    downloadAttachment($(this).data('attachment-id'));
+  });
+  $('#day-entries').on('click', '.btn-share-attachment', function (e) {
+    e.stopPropagation();
+    shareAttachment($(this).data('attachment-id'));
+  });
+
+  // Visor media
+  $('#media-zoom-in').on('click', mediaZoomIn);
+  $('#media-zoom-out').on('click', mediaZoomOut);
+  $('#media-zoom-reset').on('click', mediaZoomReset);
+  $('#media-close').on('click', closeMediaViewer);
+
+  $('#media-download').on('click', () => {
+    if (mediaViewer.attachmentId) downloadAttachment(mediaViewer.attachmentId);
+  });
+  $('#media-share').on('click', () => {
+    if (mediaViewer.attachmentId) shareAttachment(mediaViewer.attachmentId);
+  });
+
+  $('#media-container').on('click', function (e) {
+    if (e.target === this) closeMediaViewer();
+  });
+
+  // Zoom con rueda (solo imágenes)
+  $('#media-container').on('wheel', function (e) {
+    if ($('#modal-media').hasClass('hidden')) return;
+    if (mediaViewer.type !== 'image') return;
+    e.preventDefault();
+    if (e.originalEvent.deltaY < 0) mediaZoomIn();
+    else mediaZoomOut();
+  });
+
+  // Pan mouse
+  $('#media-image').on('mousedown', function (e) {
+    if (mediaViewer.type !== 'image') return;
+    mediaViewer.dragging = true;
+    mediaViewer.startX = e.clientX - mediaViewer.x;
+    mediaViewer.startY = e.clientY - mediaViewer.y;
+    $(this).css('cursor', 'grabbing');
+    e.preventDefault();
+  });
+  $(document).on('mousemove', function (e) {
+    if (!mediaViewer.dragging) return;
+    mediaViewer.x = e.clientX - mediaViewer.startX;
+    mediaViewer.y = e.clientY - mediaViewer.startY;
+    applyImageTransform();
+  });
+  $(document).on('mouseup', function () {
+    if (mediaViewer.dragging) {
+      mediaViewer.dragging = false;
+      $('#media-image').css('cursor', 'grab');
+    }
+  });
+
+  // Pan touch
+  $('#media-image').on('touchstart', function (e) {
+    if (mediaViewer.type !== 'image') return;
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    mediaViewer.dragging = true;
+    mediaViewer.startX = t.clientX - mediaViewer.x;
+    mediaViewer.startY = t.clientY - mediaViewer.y;
+  });
+  $('#media-image').on('touchmove', function (e) {
+    if (!mediaViewer.dragging || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    mediaViewer.x = t.clientX - mediaViewer.startX;
+    mediaViewer.y = t.clientY - mediaViewer.startY;
+    applyImageTransform();
+    e.preventDefault();
+  });
+  $('#media-image').on('touchend', () => { mediaViewer.dragging = false; });
+
+  // Reajustar layout en resize
+  let resizeTimer;
+  $(window).on('resize orientationchange', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!isMobile()) {
+        closeDaySheet();
+      }
+      syncSearchMobileClass();
+    }, 150);
+  });
+
+  // Escape
+  $(document).on('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (!$('#modal-media').hasClass('hidden')) { closeMediaViewer(); return; }
+    if (!$('#modal-entry').hasClass('hidden')) { closeEntryModal(); return; }
+    if (isMobile() && $('#sidebar').hasClass('open')) { closeDaySheet(); return; }
+  });
+}
+
+
+/* =========================================================================
+ * BOOTSTRAP
+ * ========================================================================= */
+
+async function bootstrap() {
+  initTheme();
+
+  try {
+    await initDB();
+    $('#storage-status')
+      .text('DB: lista ✅')
+      .removeClass('bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300')
+      .addClass('bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300');
+
+    const todayKey = toDateKey(new Date());
+    currentViewDate = new Date();
+    selectedDate = todayKey;
+
+    await renderMonthView(currentViewDate);
+    await renderDayPanel(todayKey);
+    $('#btn-add-entry').prop('disabled', false);
+
+    bindEvents();
+  } catch (err) {
+    console.error(err);
+    $('#storage-status')
+      .text('DB: error ❌')
+      .removeClass('bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300')
+      .addClass('bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300');
+    showToast('Error al inicializar IndexedDB: ' + err.message, 'error', 6000);
+    // Igual bindeamos eventos para que la UI no quede muerta
+    bindEvents();
+  }
+}
+
+document.addEventListener('DOMContentLoaded', bootstrap);
+</script>
+</body>
+</html>
